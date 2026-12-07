@@ -1895,6 +1895,39 @@ export async function getProviderCredentials(
       const earliestResetAt = getEarliestFutureDate(blockedByPolicy.map((entry) => entry.resetAt));
       const earliestResetMs = parseFutureDateMs(earliestResetAt);
 
+      // A connection sidelined by a short transient cooldown (network blip →
+      // markAccountUnavailable) was already dropped from availableConnections, so the
+      // quota-only view above would report the *quota* reset — hours away — even though
+      // a healthy account returns in seconds. That misclassifies a retryable blip as
+      // quota_exhausted, which the wait-for-cooldown layer refuses to retry. Prefer the
+      // nearer cooldown and report it with connection-cooldown semantics instead.
+      const cooldownCandidate = connections
+        .filter((c) => connectionFilterStatus.get(c.id) === "rateLimited")
+        .map((c) => ({ connection: c, ms: parseFutureDateMs(c.rateLimitedUntil) }))
+        .filter(
+          (entry): entry is { connection: ProviderConnectionView; ms: number } =>
+            entry.ms !== null && Number.isFinite(entry.ms)
+        )
+        .sort((a, b) => a.ms - b.ms)[0];
+
+      if (cooldownCandidate && (!earliestResetMs || cooldownCandidate.ms < earliestResetMs)) {
+        const cooldownRetryAfter = new Date(cooldownCandidate.ms).toISOString();
+        log.warn(
+          "AUTH",
+          `${provider} | ${blockedByPolicy.length} account(s) quota-blocked, ${cooldownCandidate.connection.id.slice(0, 8)} in transient cooldown until ${cooldownRetryAfter} — reporting cooldown, not quota`
+        );
+        return {
+          allRateLimited: true,
+          retryAfter: cooldownRetryAfter,
+          retryAfterHuman: formatRetryAfter(cooldownRetryAfter),
+          lastError: cooldownCandidate.connection.lastError || null,
+          lastErrorCode: cooldownCandidate.connection.errorCode || null,
+          cooldownScope: "connection",
+          cooldownModel: null,
+          connectionsCount: connections.length,
+        };
+      }
+
       const retryAfter = earliestResetMs
         ? new Date(earliestResetMs).toISOString()
         : new Date(Date.now() + 5 * 60 * 1000).toISOString();
