@@ -34,13 +34,25 @@ ARG NODE_DIST_URL=
 # that already have a fix published in trixie. CVEs without an upstream fix yet
 # (local-only TOCTOU, etc.) remain until the distro patches them and the image
 # is rebuilt; none are reachable from the proxy's request surface at runtime.
+# Russian Trusted Root + Sub CA, for upstream APIs whose TLS chains end in it.
 RUN --mount=type=cache,id=s/92ca8a61-c1ba-421f-a389-d48ac7258c2d-apt-cache,target=/var/cache/apt,sharing=locked \
   --mount=type=cache,id=s/92ca8a61-c1ba-421f-a389-d48ac7258c2d-apt-lists,target=/var/lib/apt/lists,sharing=locked \
   sed -i -E "s|https?://deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
   && if [ -n "${NPM_REGISTRY}" ]; then npm config set registry "${NPM_REGISTRY}"; fi \
   && apt-get update \
   && apt-get upgrade -y \
-  && apt-get install -y --no-install-recommends libsecret-1-0 ca-certificates \
+  && apt-get install -y --no-install-recommends libsecret-1-0 ca-certificates curl \
+  && mkdir -p /usr/local/share/ca-certificates/russian-trusted \
+  && curl -fsSLk -o /usr/local/share/ca-certificates/russian-trusted/russian_trusted_root_ca_pem.crt \
+       "https://gu-st.ru/content/lending/russian_trusted_root_ca_pem.crt" \
+  && curl -fsSLk -o /usr/local/share/ca-certificates/russian-trusted/russian_trusted_sub_ca_pem.crt \
+       "https://gu-st.ru/content/lending/russian_trusted_sub_ca_pem.crt" \
+  && sed -i 's/\r$//' /usr/local/share/ca-certificates/russian-trusted/*.crt \
+  && update-ca-certificates \
+  && { cat /usr/local/share/ca-certificates/russian-trusted/russian_trusted_root_ca_pem.crt; \
+       echo; \
+       cat /usr/local/share/ca-certificates/russian-trusted/russian_trusted_sub_ca_pem.crt; \
+       echo; } > /etc/ssl/russian-trusted-ca.pem \
   && rm -rf /var/lib/apt/lists/*
 
 # Match config/ci/toolchain.json before applying the bundled security overlay.
@@ -102,8 +114,11 @@ ENV NEXT_TELEMETRY_DISABLED=1
 RUN --mount=type=cache,id=s/92ca8a61-c1ba-421f-a389-d48ac7258c2d-apt-cache,target=/var/cache/apt,sharing=locked \
   --mount=type=cache,id=s/92ca8a61-c1ba-421f-a389-d48ac7258c2d-apt-lists,target=/var/lib/apt/lists,sharing=locked \
   apt-get update \
-  && apt-get install -y --no-install-recommends python3 make g++ \
+  && apt-get install -y --no-install-recommends libsecret-1-dev python3 make g++ pkg-config \
+  && ln -sf /usr/bin/python3 /usr/bin/python \
   && rm -rf /var/lib/apt/lists/*
+
+ENV NODE_EXTRA_CA_CERTS=/etc/ssl/russian-trusted-ca.pem
 
 COPY package.json package-lock.json .npmrc ./
 # Workspace package manifests MUST be present before `npm ci` so npm materializes
@@ -303,6 +318,11 @@ RUN sed -i 's/[=<>~].*$//' /etc/apk/world \
 # ── Runner base ────────────────────────────────────────────────────────────
 FROM runtime-os AS runner-base
 
+# Russian Trusted Root + Sub CA: the runtime is Wolfi, not the Debian `base` stage, so bring the
+# bundle over from `base` and append it to the system store as well.
+COPY --from=base /etc/ssl/russian-trusted-ca.pem /etc/ssl/russian-trusted-ca.pem
+RUN cat /etc/ssl/russian-trusted-ca.pem >> /etc/ssl/certs/ca-certificates.crt
+
 # Optional for MediaRecorder WebM uploads to MiniMax ASR. Keep the default image lean.
 ARG OMNIROUTE_INSTALL_FFMPEG=0
 RUN if [ "$OMNIROUTE_INSTALL_FFMPEG" = "1" ]; then \
@@ -326,6 +346,7 @@ ENV HOSTNAME=0.0.0.0
 # above the default cap.
 ENV OMNIROUTE_MEMORY_MB=1024
 ENV NODE_OPTIONS="--max-old-space-size=${OMNIROUTE_MEMORY_MB}"
+ENV NODE_EXTRA_CA_CERTS=/etc/ssl/russian-trusted-ca.pem
 
 # Data directory inside Docker — must match the volume mount in docker-compose.yml
 ENV DATA_DIR=/app/data

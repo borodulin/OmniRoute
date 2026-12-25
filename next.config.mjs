@@ -404,6 +404,7 @@ const nextConfig = {
     if (!dev && process.env.OMNIROUTE_WEBPACK_BUILD_CACHE !== "1") {
       config.cache = false;
     }
+    config.module.rules.push({ test: /\.svg$/i, type: "asset/resource" });
     config.ignoreWarnings = [
       ...(config.ignoreWarnings || []),
       isNextIntlExtractorDynamicImportWarning,
